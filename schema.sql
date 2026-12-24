@@ -47,3 +47,6 @@ ON orders(rider_id, status);
 
 CREATE INDEX IF NOT EXISTS offers_rider_status
 ON offers(rider_id, status);
+
+ALTER TABLE actors ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
+ALTER TABLE actors ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;

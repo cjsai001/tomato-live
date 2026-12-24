@@ -3,12 +3,13 @@ const express = require('express');
 const app = express();
 
 app.use(express.json());
+app.use('/api/eval', require('./eval'));
 
 app.get('/health', (req, res) => {
-  res.json({ status: 'ok' });
+    res.json({ status: 'ok' });
 });
 
 const port = process.env.PORT || 3000;
 app.listen(port, () => {
-  console.log(`Server running on port ${port}`);
+    console.log(`Server running on port ${port}`);
 });
