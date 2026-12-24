@@ -79,4 +79,67 @@ router.get('/:id', authenticate, async (req, res) => {
     }
 });
 
+router.post('/:id/status', authenticate, async (req, res) => {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const status = req.body?.status;
+    const transitions = {
+        PLACED: ['ACCEPTED', 'CANCELLED'],
+        ACCEPTED: ['READY', 'CANCELLED'],
+        READY: ['PICKED_UP', 'CANCELLED'],
+        PICKED_UP: ['DELIVERED']
+    };
+    if (!uuid.test(req.params.id) || typeof status !== 'string') {
+        return res.status(400).json({ error: 'Invalid order or status' });
+    }
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const result = await client.query(
+            'SELECT * FROM orders WHERE id = $1 FOR UPDATE', [req.params.id]
+        );
+        const order = result.rows[0];
+        if (!order) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Order not found' });
+        }
+        const user = req.user;
+        const restaurant = user.role === 'restaurant' && user.id === order.restaurant_id;
+        const customer = user.role === 'customer' && user.id === order.customer_id;
+        const rider = user.role === 'rider' && user.id === order.rider_id;
+        const allowed = user.role === 'admin' ||
+            (restaurant && ['ACCEPTED', 'READY', 'CANCELLED'].includes(status)) ||
+            (customer && status === 'CANCELLED') ||
+            (rider && ['PICKED_UP', 'DELIVERED'].includes(status));
+        if (!allowed) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ error: 'Access denied' });
+        }
+        if (!transitions[order.status]?.includes(status) ||
+            (status === 'ACCEPTED' && !order.paid) ||
+            (status === 'PICKED_UP' && !order.rider_id)) {
+            await client.query('ROLLBACK');
+            return res.status(409).json({ error: 'Illegal status transition' });
+        }
+        const updated = await client.query(
+            'UPDATE orders SET status = $1, updated_at = NOW() WHERE id = $2 RETURNING *',
+            [status, order.id]
+        );
+        if (status === 'READY') {
+            await client.query('INSERT INTO dispatch_jobs(order_id) VALUES($1) ON CONFLICT DO NOTHING', [order.id]);
+        }
+        if (status === 'CANCELLED') {
+            await client.query("UPDATE offers SET status = 'CANCELLED' WHERE order_id = $1 AND status = 'PENDING'", [order.id]);
+        }
+        await client.query('COMMIT');
+        res.json(orderJson(updated.rows[0]));
+    } catch (err) {
+        if (client) await client.query('ROLLBACK');
+        console.error(err.message);
+        res.status(500).json({ error: 'Status update failed' });
+    } finally {
+        if (client) client.release();
+    }
+});
+
 module.exports = router;

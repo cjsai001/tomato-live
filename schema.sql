@@ -50,3 +50,11 @@ ON offers(rider_id, status);
 
 ALTER TABLE actors ADD COLUMN IF NOT EXISTS lat DOUBLE PRECISION;
 ALTER TABLE actors ADD COLUMN IF NOT EXISTS lng DOUBLE PRECISION;
+
+CREATE TABLE IF NOT EXISTS dispatch_jobs (
+    order_id UUID PRIMARY KEY REFERENCES orders(id),
+    next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS dispatch_jobs_due
+ON dispatch_jobs(next_attempt_at);

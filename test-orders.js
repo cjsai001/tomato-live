@@ -40,6 +40,14 @@ async function test() {
     assert.equal(denied.status, 403);
     assert.equal((await fetch(url)).status, 401);
     console.log('Order access tests passed');
+        const setStatus = status => fetch(url + '/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+            Authorization: 'Bearer ' + actors.restaurants[0].token },
+        body: JSON.stringify({ status })
+    });
+    assert.equal((await setStatus('ACCEPTED')).status, 409);
+    assert.equal((await setStatus('READY')).status, 409);
         const raw = JSON.stringify({
         id: crypto.randomUUID(),
         type: 'payment.succeeded',
@@ -61,6 +69,10 @@ async function test() {
         Authorization: 'Bearer ' + actors.customers[0].token
     }}).then(r => r.json());
     assert.equal(paid.paid, true);
+    assert.equal((await setStatus('ACCEPTED')).status, 200);
+    assert.equal((await setStatus('READY')).status, 200);
+    assert.equal((await setStatus('ACCEPTED')).status, 409);
+    console.log('Order state machine tests passed');
     console.log('Payment signature and replay tests passed');
     console.log('Order creation and idempotency passed');
 }
