@@ -4,6 +4,7 @@ const app = express();
 
 app.use(express.json());
 app.use('/api/eval', require('./eval'));
+app.use('/api/orders', require('./orders'));
 
 app.get('/health', (req, res) => {
     res.json({ status: 'ok' });
