@@ -19,6 +19,8 @@
   "homepage": "https://github.com/cjsai001/tomato-live#readme",
   "dependencies": {
     "dotenv": "^18.0.10",
-    "express": "^5.3.0"
+    "express": "^5.3.0",
+    "pg": "^8.23.1",
+    "redis": "^6.4.0"
   }
 }
