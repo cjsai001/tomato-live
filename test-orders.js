@@ -98,6 +98,40 @@ async function test() {
     const assigned = await fetch(url, { headers: customerHeaders }).then(r => r.json());
     assert.equal(assigned.rider_id, rider.id);
     console.log('Dispatch and duplicate acceptance tests passed');
+    const stream = await fetch(url + '/track', {
+        headers: customerHeaders, signal: AbortSignal.timeout(10000)
+    });
+    assert.equal(stream.status, 200);
+    const reader = stream.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    async function readUpdate() {
+        while (true) {
+            const end = buffer.indexOf('\n\n');
+            if (end >= 0) {
+                const frame = buffer.slice(0, end);
+                buffer = buffer.slice(end + 2);
+                if (frame.startsWith('data: ')) return JSON.parse(frame.slice(6));
+                continue;
+            }
+            const chunk = await reader.read();
+            assert.equal(chunk.done, false);
+            buffer += decoder.decode(chunk.value, { stream: true });
+        }
+    }
+    const initial = await readUpdate();
+    assert.equal(initial.location.lat, near.lat);
+    assert.ok(Number.isFinite(initial.eta_minutes));
+    const moved = { lat: near.lat + 0.005, lng: near.lng + 0.005 };
+    const ping = await fetch(base + '/api/riders/' + rider.id + '/location', {
+        method: 'POST', headers: riderHeaders, body: JSON.stringify(moved)
+    });
+    assert.equal(ping.status, 200);
+    const update = await readUpdate();
+    assert.equal(update.location.lat, moved.lat);
+    assert.ok(Number.isFinite(update.eta_minutes));
+    await reader.cancel();
+    console.log('Live tracking and ETA tests passed');
 
     for (const status of ['PICKED_UP', 'DELIVERED']) {
         const result = await fetch(url + '/status', {

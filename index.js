@@ -8,6 +8,7 @@ app.use('/api/payments', require('./payments'));
 app.use(express.json());
 app.use('/api/eval', require('./eval'));
 app.use('/api/orders', require('./orders'));
+app.use('/api/orders', require('./tracking'));
 app.use('/api/riders', require('./riders'));
 
 app.get('/health', (req, res) => {
