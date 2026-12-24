@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const app = express();
 
+app.use('/api/payments', require('./payments'));
 app.use(express.json());
 app.use('/api/eval', require('./eval'));
 app.use('/api/orders', require('./orders'));

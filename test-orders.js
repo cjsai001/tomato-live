@@ -1,3 +1,5 @@
+require('dotenv').config();
+const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
 const base = 'http://localhost:3000';
 
@@ -38,6 +40,28 @@ async function test() {
     assert.equal(denied.status, 403);
     assert.equal((await fetch(url)).status, 401);
     console.log('Order access tests passed');
+        const raw = JSON.stringify({
+        id: crypto.randomUUID(),
+        type: 'payment.succeeded',
+        data: { order_id: first.id, amount: 250 }
+    });
+    const t = Math.floor(Date.now() / 1000);
+    const signature = crypto.createHmac('sha256', process.env.WEBHOOK_SECRET)
+        .update(t + '.' + raw).digest('hex');
+    const sendPayment = sig => fetch(base + '/api/payments/webhook', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json',
+            'X-Signature': `t=${t},v1=${sig}` },
+        body: raw
+    });
+    assert.equal((await sendPayment('0'.repeat(64))).status, 401);
+    assert.equal((await sendPayment(signature)).status, 200);
+    assert.equal((await sendPayment(signature)).status, 409);
+    const paid = await fetch(url, { headers: {
+        Authorization: 'Bearer ' + actors.customers[0].token
+    }}).then(r => r.json());
+    assert.equal(paid.paid, true);
+    console.log('Payment signature and replay tests passed');
     console.log('Order creation and idempotency passed');
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });
