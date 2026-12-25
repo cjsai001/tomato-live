@@ -1,12 +1,22 @@
 # Tomato Live
 
-Tomato Live is a backend for food delivery. It takes orders, finds nearby riders when food is ready, and lets customers follow deliveries and see an estimated arrival time. The API uses Node.js and Express, PostgreSQL for application data, and Redis for live rider locations.
+Tomato Live is a backend for food delivery. It handles orders and payments, finds available riders near a restaurant when food is ready, and lets customers track their deliveries with an estimated arrival time.
+
+I used Node.js and Express for the API, PostgreSQL for order and payment data, and Redis for rider locations. The dispatch worker runs in the background, separately from HTTP requests.
+
+## Live deployment
+
+- API: https://65.2.12.184
+- Swagger documentation: https://65.2.12.184/docs
+- Health check: https://65.2.12.184/health
+
+The application runs on an AWS EC2 instance in Mumbai using Docker Compose. Caddy handles HTTPS with a publicly trusted certificate and is configured for automatic certificate renewal. PostgreSQL and Redis are not exposed to the internet.
 
 ## Local setup
 
 Requirements: Node.js 22, npm, Docker and Docker Compose.
 
-First, get the code and install its dependencies:
+Clone the repository and install the dependencies:
 
 ```bash
 git clone https://github.com/cjsai001/tomato-live.git
@@ -14,74 +24,132 @@ cd tomato-live
 npm ci
 ```
 
-Copy `.env.example` to `.env`. Set your own database password and JWT secret. Set `WEBHOOK_SECRET` to the mock payment secret supplied by the evaluator. For Gemini support, configure `GEMINI_API_KEY` and `GEMINI_MODEL`. Enable `ENABLE_EVAL=true` only for synthetic evaluation/testing. Never commit real secrets.
+Copy `.env.example` to `.env` and configure the environment variables:
 
-Start PostgreSQL and Redis, then start the API:
+| Variable | Purpose |
+| --- | --- |
+| DB_PASSWORD | PostgreSQL password |
+| JWT_SECRET | Secret used to sign authentication tokens |
+| WEBHOOK_SECRET | Mock payment provider's signing secret |
+| GEMINI_API_KEY | Gemini API key for AI support |
+| GEMINI_MODEL | Model used for support tool calling |
+| ENABLE_EVAL | Enables synthetic evaluation actors |
+| TRUST_PROXY | Enable only behind a trusted reverse proxy |
+
+Keep actual secrets in `.env`, not in GitHub. For local integration tests, enable `ENABLE_EVAL=true` and use the mock payment secret supplied by the evaluator.
+
+Start PostgreSQL and Redis, followed by the API:
 
 ```bash
 docker compose up -d
 npm start
 ```
 
-The server initializes the database schema automatically. Open:
-- Health: http://localhost:3000/health
-- API docs: http://localhost:3000/docs
-- OpenAPI JSON: http://localhost:3000/openapi.json
+Alternatively, start the entire stack in Docker:
+
+```bash
+docker compose --profile deploy up -d --build
+```
+
+The API creates the required database tables automatically during startup. Once the application is running, open:
+
+- http://localhost:3000/health
+- http://localhost:3000/docs
+- http://localhost:3000/openapi.json
 
 ## Test identities
 
-With evaluation mode enabled, call `POST /api/eval/actors` with this request body:
+In evaluation mode, call `POST /api/eval/actors` with the following request body:
 
 ```json
-{"riders":2,"restaurants":1,"customers":1,"near":{"lat":13.08,"lng":80.27},"rider_capacity":2}
+{
+  "riders": 2,
+  "restaurants": 1,
+  "customers": 1,
+  "near": {"lat": 13.08, "lng": 80.27},
+  "rider_capacity": 2
+}
 ```
 
-Use the returned `id` and `token` for each actor. Add `Authorization: Bearer <token>` to protected requests, or enter the token in Swagger's Authorize dialog. The tokens are generated at runtime rather than committed to the repository.
+The response contains IDs and JWT tokens for the generated actors. Use the appropriate token in the `Authorization: Bearer <token>` header, or enter it in Swagger's Authorize dialog.
 
-## API flow
+These are synthetic identities for testing. No permanent test credentials or signing secrets are stored in the repository.
 
-An order goes from payment and preparation to rider assignment and delivery. Here is the usual sequence:
+## How an order works
 
-1. Create an order using a customer token and an `Idempotency-Key` header. Send `restaurant_id`, `total`, `pickup` and `delivery` coordinates.
-2. Send the mock payment webhook with a valid `X-Signature` header.
-3. Restaurant changes the order from PLACED to ACCEPTED and READY.
-4. Online riders send location pings, fetch their offers and accept within 30 seconds.
-5. The assigned rider updates the order to PICKED_UP and DELIVERED.
-6. The customer subscribes to `/api/orders/:id/track` with a bearer token using an SSE-capable HTTP client.
-7. Customer can call `/api/support/ask` with `order_id` and `question`.
+1. A customer creates an order with an `Idempotency-Key` header, the restaurant ID, total amount, pickup and delivery coordinates.
+2. A signed mock payment webhook marks the order as paid.
+3. The restaurant accepts the order and marks it READY after preparation.
+4. The background worker searches for nearby online riders with available capacity.
+5. The selected rider receives an offer and has 30 seconds to accept it. Expired offers are reassigned.
+6. The assigned rider updates the order to PICKED_UP and DELIVERED.
+7. The customer follows the order through an authenticated SSE stream or asks the support API about its current status.
 
-The complete request and response formats are available at `/docs`.
+## API endpoints
 
-## Running tests
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| POST | `/api/orders` | Create an order |
+| GET | `/api/orders/:id` | Get order details |
+| POST | `/api/orders/:id/status` | Update order status |
+| POST | `/api/riders/:id/location` | Update rider location |
+| GET | `/api/riders/:id/offers` | Get active rider offers |
+| POST | `/api/riders/:id/offers/:offerId/accept` | Accept an offer |
+| GET | `/api/orders/:id/track` | Live tracking using SSE |
+| POST | `/api/payments/webhook` | Process signed mock payments |
+| POST | `/api/support/ask` | Ask about an order or delay |
+| POST | `/api/eval/actors` | Generate evaluation actors |
 
-Keep `npm start` running in the first terminal. Enable evaluation mode and configure a working Gemini key for the full suite.
-Tests create synthetic records; use a disposable local database.
+The full request and response formats are available in Swagger at `/docs`.
+
+## Testing
+
+Start the API in one terminal. In another terminal, run:
 
 ```bash
 npm test
 node simulator.js
 ```
 
-The integration tests verify the normal order flow, authorization, signed payments and replay rejection, illegal transitions, double acceptance, rider capacity, offer expiry, tracking and AI tool calling. The simulator defaults to 200 orders and 100 moving riders; `ORDERS` and `RIDERS` can override these counts.
+Use a disposable database for local tests because the tests create synthetic orders. The full integration suite requires evaluation mode and a working Gemini API key.
 
-### Verified local results
+The simulator defaults to 200 orders and 100 moving riders. The `ORDERS`, `RIDERS` and `BASE_URL` environment variables can be used to change the workload or test a deployed instance.
 
-- 200 orders / 100 riders: 19.8 seconds, no double assignments or capacity violations.
-- 300 orders / 100 riders: 39.9 seconds, no double assignments or capacity violations.
-- Fresh database startup: all five tables created and integration test passed.
+### Test results
 
-## Feature status
+| Environment | Orders | Riders | Time | Duplicate assignments | Capacity violations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local | 200 | 100 | 19.8s | 0 | 0 |
+| Local | 300 | 100 | 39.9s | 0 | 0 |
+| AWS HTTPS | 300 | 100 | 31.9s | 0 | 0 |
 
-The core flow has been tested locally: role-based access, safe order retries and state changes, payment verification, expiring rider locations, dispatch and offer expiry, concurrent assignment checks, live tracking with ETA, and Gemini support. Public deployment and hosted end-to-end testing are still pending. Route batching and surge-aware dispatch are not implemented.
+The integration tests passed both locally and against the public HTTPS endpoint. They cover order idempotency, access control, payment signatures, replay rejection, legal status transitions, dispatch, duplicate acceptance, rider capacity, offer expiry, SSE tracking and Gemini tool calling.
 
-## AI usage log
+A separate fresh-database test also confirmed that the application creates all five tables during startup.
 
-ChatGPT supplied guidance and drafts; Skydive edited files and ran local tests under the user's direction. Gemini selects a support tool when configured; order facts come from PostgreSQL and Redis.
-
-See [ARCHITECTURE.md](ARCHITECTURE.md) for the system design, data model, concurrency strategy and trade-offs.
+These are measured results from the project simulator, not a claim about production traffic capacity.
 
 ## Rate limits
 
-Requests to `/api/eval` are limited to 60 per minute and `/api/support` to 30 per minute per client address. Exceeding a limit returns HTTP 429 with a retry header. Other routes are not covered by these limits.
+The evaluation endpoint accepts up to 60 requests per minute per client address. The support endpoint accepts up to 30. Exceeding these limits returns HTTP 429.
 
-Counters are in memory and per process. For a multi-instance or reverse-proxy deployment, configure trusted client addresses and a shared store before relying on these limits.
+The counters are in memory because this deployment uses one API instance. For a multi-instance deployment, I would use a shared rate-limit store.
+
+## What is implemented
+
+- JWT authentication and role-based access
+- Idempotent order creation and legal status transitions
+- Nearby rider search and automatic offline detection through Redis TTL
+- Durable dispatch queue, 30-second offer timeout and safe concurrent assignment
+- Live tracking and estimated delivery time
+- Signed mock payments and replay protection
+- Gemini tool calling with a database-grounded fallback
+- Swagger, integration tests, simulator and Docker deployment
+
+Route batching and surge-aware dispatch are not implemented. The current ETA is distance-based rather than traffic-aware. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions and trade-offs.
+
+## AI usage log
+
+I used ChatGPT for step-by-step guidance, initial code snippets, test scripts and debugging. Skydive assisted with file edits and local testing under my direction. I reviewed the project, checked the architecture, configured the AWS deployment and verified the hosted results.
+
+At runtime, Gemini chooses a support tool based on the customer's question. The actual order status and delay information come from PostgreSQL and Redis, not from the model. If Gemini is unavailable, the API uses a deterministic fallback.

@@ -1,69 +1,129 @@
 # Tomato Live Architecture
 
-## System overview
+## Overview
 
-Tomato Live is a modular Node.js backend. Express handles HTTP requests, PostgreSQL stores durable order state, and Redis handles rider location updates. A background dispatcher processes ready orders independently of HTTP requests.
+I kept Tomato Live as a single deployable backend with separate modules for orders, payments, dispatch, tracking and support. Express receives API requests, PostgreSQL stores durable application data, and Redis handles frequent rider location updates.
+
+Rider selection runs in a background worker so an order status request does not have to wait for dispatch to finish.
 
 ```mermaid
 flowchart TD
-C[Customer] -->|orders and tracking| API[Express API]
-R[Restaurant] -->|status updates| API
-D[Rider] -->|location and offers| API
-P[Payment provider] -->|signed webhook| API
-API -->|order state and jobs| DB[(PostgreSQL)]
-API -->|location pings| GEO[(Redis locations)]
-DB -->|ready jobs| W[Dispatch worker]
-W -->|nearby riders| GEO
-W -->|offers and assignments| DB
-API --> T[Tracking: SSE and ETA]
-T --> DB
-T --> GEO
-API --> S[Support service]
-S --> G[Gemini tool selection]
-S -->|order facts| DB
+    C[Customer] -->|HTTPS| PROXY[Caddy]
+    R[Restaurant] -->|HTTPS| PROXY
+    D[Rider] -->|HTTPS| PROXY
+    P[Mock payment provider] -->|Signed webhook| PROXY
+    PROXY --> API[Express API]
+    API -->|Orders and jobs| DB[(PostgreSQL)]
+    API -->|Location pings| GEO[(Redis)]
+    DB -->|Ready jobs| W[Dispatch worker]
+    W -->|Nearby rider search| GEO
+    W -->|Offers and assignments| DB
+    API --> T[SSE tracking and ETA]
+    T --> DB
+    T --> GEO
+    API --> S[Support service]
+    S --> G[Gemini tool selection]
+    S --> DB
+    S --> GEO
 ```
-A customer places an order through the backend. PostgreSQL stores the order; Redis keeps recent rider locations.
-A background worker finds a nearby rider and handles offers and retries. Customers can follow delivery updates, and support uses Gemini tools to answer order questions.
 
-## Data model
+## Data storage
 
-| Table | Purpose |
+PostgreSQL stores the data that must survive an application restart. Rider locations change frequently, so keeping them in Redis avoids a database write for every location ping.
+
+| Table | What it stores |
 | --- | --- |
-| actors | Customer, restaurant, rider and admin identities. Riders have a capacity. |
-| orders | Order state, payment flag, customer, restaurant, assigned rider and coordinates. |
-| offers | Pending, accepted, expired or cancelled rider offers with expiration time. |
-| payment_events | Unique webhook event IDs for replay protection. |
-| dispatch_jobs | Durable queue of orders needing dispatch and their next attempt time. |
+| actors | Customer, restaurant, rider and admin identities, including rider capacity |
+| orders | Order status, payment flag, restaurant, customer, rider and delivery coordinates |
+| offers | Rider offers, their status and expiration time |
+| payment_events | Unique payment event IDs used to detect replays |
+| dispatch_jobs | Orders waiting for a rider and their next dispatch attempt |
 
-Redis stores `riders:geo` for nearby-rider queries and `rider:location:<id>` for the latest location. The location key expires after 60 seconds.
+Redis uses `riders:geo` to search for nearby riders and `rider:location:<id>` to store the latest coordinates. The location key has a 60-second TTL, so a rider who stops sending updates is no longer considered online.
 
 ## Order lifecycle
 
-PLACED → ACCEPTED → READY → PICKED_UP → DELIVERED. Orders can be cancelled before pickup by an authorized customer, restaurant or admin. ACCEPTED requires a successful signed payment. READY and its dispatch job are written in the same transaction.
+```mermaid
+stateDiagram-v2
+    [*] --> PLACED
+    PLACED --> ACCEPTED: Payment successful
+    ACCEPTED --> READY
+    READY --> PICKED_UP: Assigned rider collects order
+    PICKED_UP --> DELIVERED
+    PLACED --> CANCELLED
+    ACCEPTED --> CANCELLED
+    READY --> CANCELLED
+```
 
-## Concurrency and dispatch
+An order first enters PLACED. A restaurant cannot accept it until payment has succeeded. Once the restaurant marks the order READY, the API writes a dispatch job in the same database transaction. This avoids a situation where an order becomes ready but its dispatch job is lost.
 
-The worker processes due jobs with `FOR UPDATE SKIP LOCKED`. It searches riders within 5 km in distance order, skips offline riders, and checks assigned orders plus active offers against rider capacity. A unique partial index allows only one pending offer per order.
+Cancellation is allowed before pickup by the authorized customer, restaurant or admin. After pickup, the order can only move to DELIVERED.
 
-An offer is valid for 30 seconds. The accept endpoint locks the order and rider rows in a database transaction, verifies capacity and expiration, and commits the accepted offer and assignment together. A duplicate or late acceptance is rejected. When an offer expires, the worker tries a different available rider.
+## Dispatch and concurrency
 
-## Live tracking
+The worker reads due jobs using PostgreSQL's `FOR UPDATE SKIP LOCKED`. It searches for riders within 5 km, starting with the nearest, and skips riders who are offline, already at capacity or have recently missed an offer for that order.
 
-A customer uses an authenticated SSE stream. The server reads order and Redis location state every second and emits changed snapshots, including an estimated ETA. ETA uses Haversine distance, a 1.3 road-distance factor and an average speed of 25 km/h. It is an estimate, not a traffic-based routing service.
+Pending offers count toward rider capacity. A partial unique index also prevents more than one pending offer for the same order.
 
-## Payment and support
+When a rider accepts an offer, the API locks the order row and the rider row. It checks that the order is still available, the offer has not expired, and the rider has enough capacity. The offer and order assignment are updated together in one transaction.
 
-Payment signatures use HMAC-SHA256 over the timestamp and raw request body. The handler validates the amount, rejects replayed events and updates the payment flag transactionally. The support endpoint uses Gemini function calling to choose status or delay intent, then reads authorized order facts locally. A deterministic fallback works if the model is unavailable. The model does not receive database records.
+I chose this approach because checking capacity only in application code would not be enough when two requests arrive at the same time. Database locks make the check and assignment safe under concurrent requests.
 
-## Trade-offs and next improvements
+An offer expires after 30 seconds. The worker then looks for another rider. A late or duplicate acceptance is rejected, even if the rider still has the old offer ID.
 
-- A PostgreSQL queue avoids a separate message broker and keeps READY and enqueue atomic, but production workloads may benefit from dedicated queue infrastructure.
-- SSE polling is simple and reliable for the demo; Redis pub/sub and shared subscriptions could reduce database reads at higher concurrency.
-- Redis location keys expire, while old GEO members remain until cleaned up. Dispatch filters out expired location keys.
-- The evaluation endpoint is flag-controlled and only intended for synthetic actors.
-- ETA does not include traffic, weather, restaurant prep-time prediction or routing APIs.
-- Payment is a signed mock integration, not real money movement.
+## Live tracking and ETA
 
-## Local verification
+The tracking endpoint uses Server-Sent Events (SSE). After checking that the customer owns the order, it keeps an HTTP connection open and sends an updated snapshot whenever the status, rider location or ETA changes.
 
-Integration checks covered idempotency, roles, payment replay, state transitions, dispatch capacity, 30-second timeout, duplicate acceptance, SSE and Gemini tool calls. The local simulator delivered 200 orders with 100 moving riders in 19.8 seconds, and 300 orders with 100 riders in 39.9 seconds, without duplicate assignments or capacity violations. These are local results, not production benchmarks.
+ETA is calculated using Haversine distance, a road-distance factor of 1.3 and an estimated rider speed of 25 km/h. Before pickup, it considers the route to the restaurant and the delivery location. After pickup, it considers the remaining delivery distance.
+
+The estimate is intentionally simple. It does not take real traffic or road conditions into account.
+
+## Payments
+
+The payment endpoint verifies an HMAC-SHA256 signature calculated over the timestamp and original request body. It checks the timestamp, order and amount before accepting the event.
+
+The payment event ID is unique in PostgreSQL. Saving the event and marking the order paid happen within one transaction, so replayed requests cannot process the payment twice.
+
+## AI support
+
+The support API first checks the customer's access to the requested order. Gemini function calling selects whether the question is about order status or a possible delay.
+
+The backend reads the required facts from PostgreSQL and Redis and generates a grounded response. The model does not receive database records or decide the order's actual status. If the model is unavailable, the endpoint uses a deterministic fallback.
+
+## Deployment
+
+The application is deployed on a single AWS EC2 instance using Docker Compose:
+
+- API container runs Express and the dispatch worker.
+- PostgreSQL container stores application data on a persistent volume.
+- Redis container stores live rider locations.
+- Caddy runs as a system service and forwards HTTPS traffic to the API on port 3000.
+
+PostgreSQL, Redis and the API container's direct port are bound to localhost. Only HTTP and HTTPS are exposed publicly, with SSH access restricted to an authorized IP address.
+
+The public link uses an Elastic IP and a publicly trusted HTTPS certificate. Caddy is configured to renew the certificate automatically. The containers use restart policies so the stack can recover when the Docker service restarts.
+
+The health endpoint checks both PostgreSQL and Redis instead of returning a static success message.
+
+## Limitations and improvements
+
+- PostgreSQL queueing keeps order updates and job creation atomic. For a larger deployment, I would consider a dedicated queue system.
+- SSE currently polls the order state every second. Redis pub/sub could reduce repeated database queries as the number of simultaneous tracking connections grows.
+- Expired rider location keys are filtered out, but old GEO entries still need periodic cleanup.
+- The current rate limits are in memory and apply to one process. A shared Redis store would be better for multiple API instances.
+- ETA is distance-based, rather than using traffic and route data.
+- Route batching and surge-aware assignment are not implemented.
+- Payments are mocked; the application does not process real money.
+
+## Verification
+
+The integration suite was tested locally, against a fresh database, inside Docker and against the deployed HTTPS endpoint. It covers authorization, idempotency, payment replay, order transitions, rider capacity, offer expiry, concurrent acceptance, live tracking and AI support.
+
+| Environment | Orders | Riders | Elapsed time | Duplicate assignments | Capacity violations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local | 200 | 100 | 19.8s | 0 | 0 |
+| Local | 300 | 100 | 39.9s | 0 | 0 |
+| Deployed HTTPS | 300 | 100 | 31.9s | 0 | 0 |
+
+The hosted test was run against the public URL from outside the EC2 instance. These results describe the tested workload, not a production-scale performance guarantee.

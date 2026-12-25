@@ -1,7 +1,7 @@
 require('dotenv').config();
 const crypto = require('node:crypto');
 const assert = require('node:assert/strict');
-const base = 'http://localhost:3000';
+const base = process.env.BASE_URL || 'http://localhost:3000';
 
 async function test() {
     const near = { lat: 10 + Math.random() * 20, lng: 70 + Math.random() * 20 };
