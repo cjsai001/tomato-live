@@ -73,7 +73,7 @@ In evaluation mode, call `POST /api/eval/actors` with the following request body
 
 The response contains IDs and JWT tokens for the generated actors. Use the appropriate token in the `Authorization: Bearer <token>` header, or enter it in Swagger's Authorize dialog.
 
-These are synthetic identities for testing. No permanent test credentials or signing secrets are stored in the repository.
+These are synthetic identities for testing. Admin identities are created through trusted database access, not through the public evaluation endpoint. No permanent test credentials or signing secrets are stored in the repository.
 
 ## How an order works
 
@@ -108,10 +108,11 @@ Start the API in one terminal. In another terminal, run:
 
 ```bash
 npm test
+node test-extra.js
 node simulator.js
 ```
 
-Use a disposable database for local tests because the tests create synthetic orders. The full integration suite requires evaluation mode and a working Gemini API key.
+Use a disposable database for local tests because the tests create synthetic orders. The full integration suite requires evaluation mode and a working Gemini API key. `test-extra.js` also needs access to the same local PostgreSQL database and JWT secret as the API, since it creates a temporary admin identity. It waits at least 61 seconds to verify rider offline detection.
 
 The simulator defaults to 200 orders and 100 moving riders. The `ORDERS`, `RIDERS` and `BASE_URL` environment variables can be used to change the workload or test a deployed instance.
 
@@ -124,6 +125,8 @@ The simulator defaults to 200 orders and 100 moving riders. The `ORDERS`, `RIDER
 | AWS HTTPS | 300 | 100 | 31.9s | 0 | 0 |
 
 The integration tests passed both locally and against the public HTTPS endpoint. They cover order idempotency, access control, payment signatures, replay rejection, legal status transitions, dispatch, duplicate acceptance, rider capacity, offer expiry, SSE tracking and Gemini tool calling.
+
+Additional local checks confirmed admin JWT access, AI delay classification, automatic exclusion of a rider after 60 seconds without a location ping, and consistent JSON responses for malformed requests and unknown endpoints.
 
 A separate fresh-database test also confirmed that the application creates all five tables during startup.
 
@@ -138,12 +141,13 @@ The counters are in memory because this deployment uses one API instance. For a 
 ## What is implemented
 
 - JWT authentication and role-based access
+- Input validation and consistent JSON error responses
 - Idempotent order creation and legal status transitions
 - Nearby rider search and automatic offline detection through Redis TTL
 - Durable dispatch queue, 30-second offer timeout and safe concurrent assignment
 - Live tracking and estimated delivery time
 - Signed mock payments and replay protection
-- Gemini tool calling with a database-grounded fallback
+- Gemini tool calling with a database-grounded fallback and delay classification
 - Swagger, integration tests, simulator and Docker deployment
 
 Route batching and surge-aware dispatch are not implemented. The current ETA is distance-based rather than traffic-aware. See [ARCHITECTURE.md](ARCHITECTURE.md) for the design decisions and trade-offs.

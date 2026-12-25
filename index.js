@@ -34,6 +34,22 @@ app.get('/health', async (req, res) => {
     }
 });
 
+app.use((req, res) => {
+    res.status(404).json({ error: 'Not found' });
+});
+
+app.use((err, req, res, next) => {
+    if (res.headersSent) return next(err);
+    if (err.type === 'entity.parse.failed') {
+        return res.status(400).json({ error: 'Invalid JSON' });
+    }
+    if (err.status === 413) {
+        return res.status(413).json({ error: 'Request too large' });
+    }
+    console.error(err.message);
+    res.status(500).json({ error: 'Internal server error' });
+});
+
 async function start() {
     await pool.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     await redis.connect();
