@@ -3,6 +3,10 @@ const express = require('express');
 const { redis } = require('./db');
 const { startDispatch } = require('./dispatch');
 const app = express();
+const swaggerUi = require('swagger-ui-express');
+const openapi = require('./openapi');
+app.get('/openapi.json', (req, res) => res.json(openapi));
+app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
 
 app.use('/api/payments', require('./payments'));
 app.use(express.json());
