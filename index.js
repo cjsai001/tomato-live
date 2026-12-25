@@ -10,6 +10,7 @@ app.use('/api/eval', require('./eval'));
 app.use('/api/orders', require('./orders'));
 app.use('/api/orders', require('./tracking'));
 app.use('/api/riders', require('./riders'));
+app.use('/api/support', require('./support'));
 
 app.get('/health', (req, res) => {
     res.json({ status: 'ok' });

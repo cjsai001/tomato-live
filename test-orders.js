@@ -141,6 +141,18 @@ async function test() {
         assert.equal(result.status, 200);
     }
     console.log('Pickup and delivery tests passed');
+    const support = await fetch(base + '/api/support/ask', {
+        method: 'POST', headers: customerHeaders,
+        body: JSON.stringify({ order_id: first.id,
+            question: 'Where is my order?' })
+    });
+    assert.equal(support.status, 200);
+    const result = await support.json();
+    assert.equal(result.status, 'DELIVERED');
+    console.log('Support answer:', result.answer);
+    console.log('AI source:', result.source);
+    assert.equal(result.source, 'gemini');
+    console.log('Gemini tool call passed');
 }
 
 test().catch(err => { console.error(err); process.exitCode = 1; });
