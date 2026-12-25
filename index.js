@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { startDispatch } = require('./dispatch');
 const app = express();
+app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : false);
+app.get('/', (req, res) => res.redirect('/docs'));
 const swaggerUi = require('swagger-ui-express');
 const openapi = require('./openapi');
 app.get('/openapi.json', (req, res) => res.json(openapi));
