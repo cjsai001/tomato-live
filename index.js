@@ -1,12 +1,18 @@
 require('dotenv').config();
 const express = require('express');
-const { redis } = require('./db');
+const { rateLimit } = require('express-rate-limit');
+const { pool, redis } = require('./db');
+const fs = require('node:fs');
+const path = require('node:path');
 const { startDispatch } = require('./dispatch');
 const app = express();
 const swaggerUi = require('swagger-ui-express');
 const openapi = require('./openapi');
 app.get('/openapi.json', (req, res) => res.json(openapi));
 app.use('/docs', swaggerUi.serve, swaggerUi.setup(openapi));
+const limiterOptions = { windowMs: 60 * 1000, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many requests' } };
+app.use('/api/eval', rateLimit({ ...limiterOptions, limit: 60 }));
+app.use('/api/support', rateLimit({ ...limiterOptions, limit: 30 }));
 
 app.use('/api/payments', require('./payments'));
 app.use(express.json());
@@ -16,11 +22,18 @@ app.use('/api/orders', require('./tracking'));
 app.use('/api/riders', require('./riders'));
 app.use('/api/support', require('./support'));
 
-app.get('/health', (req, res) => {
-    res.json({ status: 'ok' });
+app.get('/health', async (req, res) => {
+    try {
+        await pool.query('SELECT 1');
+        await redis.ping();
+        res.json({ status: 'ok', database: 'up', redis: 'up' });
+    } catch (err) {
+        res.status(503).json({ status: 'unavailable' });
+    }
 });
 
 async function start() {
+    await pool.query(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     await redis.connect();
     const port = process.env.PORT || 3000;
     app.listen(port, () => {

@@ -7,7 +7,7 @@ const pool = new Pool({
   port: 5432,
   user: 'tomato',
   password: process.env.DB_PASSWORD,
-  database: 'tomato'
+  database: process.env.DB_NAME || 'tomato'
 });
 
 const redis = createClient({
